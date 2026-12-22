@@ -75,6 +75,15 @@ class Dataset(models.Model):
         help_text="Filesystem path to the dataset file or directory",
     )
 
+    @property
+    def record_count(self) -> int:
+        """Number of recorded frames, or zero if the file does not exist."""
+        try:
+            with open(self.path, encoding="utf-8") as file:
+                return sum(1 for _ in file)
+        except OSError:
+            return 0
+
     def __str__(self):
         return self.name
 

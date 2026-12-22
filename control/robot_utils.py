@@ -11,9 +11,7 @@ from __future__ import annotations
 import cv2
 import json
 import os
-import pickle
 import platform
-import random
 import serial
 import serial.tools.list_ports
 import subprocess
@@ -219,12 +217,47 @@ class CalibrationManager:
         return False
 
 
-class DataRecorder:
-    """Real robot data recorder based on phosphobot implementation.
-    
-    Records robot state, joint positions, end-effector pose, and optionally
-    camera frames for training datasets. Compatible with phosphobot format.
+def simulated_frame(episode_index: int, frame_index: int, sample_rate: float) -> Dict[str, Any]:
+    """Create one frame of a smooth, simulated movement of an arm with six joints.
+
+    Every frame is marked as simulated. Recordings of a real arm are made with the LeRobot bridge.
     """
+    now = time.time()
+    joint_positions = [
+        float(np.sin(now * 0.5) * 0.2),
+        float(np.cos(now * 0.3) * 0.3),
+        float(np.sin(now * 0.4) * 0.25),
+        float(np.cos(now * 0.6) * 0.1),
+        float(np.sin(now * 0.7) * 0.15),
+        float(np.cos(now * 0.8) * 0.05),
+    ]
+    return {
+        'timestamp': datetime.datetime.now().isoformat(timespec='milliseconds'),
+        'episode_index': episode_index,
+        'frame_index': frame_index,
+        'action': joint_positions,
+        'observation': {
+            'joint_positions': joint_positions,
+            'end_effector_pos': [
+                float(0.3 + np.sin(now * 0.2) * 0.1),
+                float(np.cos(now * 0.2) * 0.1),
+                float(0.2 + np.sin(now * 0.1) * 0.05),
+            ],
+            'gripper_open': bool(np.sin(now * 0.5) > 0),
+            'robot_type': 'manipulator',
+        },
+        'reward': 0.0,
+        'done': False,
+        'info': {
+            'recording_fps': sample_rate,
+            'robot_connected': False,
+            'simulated': True,
+        },
+    }
+
+
+class DataRecorder:
+    """Records simulated movements to a JSONL file, for tests without a robot."""
     def __init__(self, dataset_dir: str) -> None:
         self.dataset_dir: str = dataset_dir
         self.recording: bool = False
@@ -263,51 +296,12 @@ class DataRecorder:
         
         print(f"Recording robot data at {self.sample_rate} Hz...")
         
+        frame_index = 0
         with open(self.current_file, 'w', encoding='utf-8') as f:
             while self.recording:
                 try:
-                    # Create a realistic robot data record
-                    timestamp = datetime.datetime.now().isoformat(timespec='milliseconds')
-                    
-                    # Simulate robot joint positions (6-DOF arm)
-                    joint_positions = [
-                        float(np.sin(time.time() * 0.5) * 0.2),  # joint 1
-                        float(np.cos(time.time() * 0.3) * 0.3),  # joint 2
-                        float(np.sin(time.time() * 0.4) * 0.25), # joint 3
-                        float(np.cos(time.time() * 0.6) * 0.1),  # joint 4
-                        float(np.sin(time.time() * 0.7) * 0.15), # joint 5
-                        float(np.cos(time.time() * 0.8) * 0.05)  # joint 6
-                    ]
-                    
-                    # Simulate end-effector position
-                    end_effector_pos = [
-                        float(0.3 + np.sin(time.time() * 0.2) * 0.1),  # x
-                        float(0.0 + np.cos(time.time() * 0.2) * 0.1),  # y
-                        float(0.2 + np.sin(time.time() * 0.1) * 0.05)  # z
-                    ]
-                    
-                    # Simulate gripper state
-                    gripper_open = bool(np.sin(time.time() * 0.5) > 0)
-                    
-                    record = {
-                        'timestamp': timestamp,
-                        'episode_index': self.episode_count,
-                        'frame_index': int((time.time() * self.sample_rate) % 1000),
-                        'action': joint_positions,
-                        'observation': {
-                            'joint_positions': joint_positions,
-                            'end_effector_pos': end_effector_pos,
-                            'gripper_open': gripper_open,
-                            'robot_type': 'manipulator'
-                        },
-                        'reward': 0.0,
-                        'done': False,
-                        'info': {
-                            'recording_fps': self.sample_rate,
-                            'robot_connected': True
-                        }
-                    }
-                    
+                    record = simulated_frame(self.episode_count, frame_index, self.sample_rate)
+                    frame_index += 1
                     f.write(json.dumps(record) + '\n')
                     f.flush()
                     
@@ -418,169 +412,6 @@ def list_cameras() -> List[str]:
         cameras.append("No cameras detected")
     
     return cameras
-
-
-def train_model(dataset_path: str, output_dir: str) -> str:
-    """Train a robot control model from recorded dataset.
-    
-    Implements a basic behavior cloning approach based on phosphobot patterns.
-    In a real system, this would use machine learning frameworks like PyTorch.
-    
-    Args:
-        dataset_path: Path to the JSONL dataset file.
-        output_dir: Directory where the trained model will be saved.
-    Returns:
-        Path to the created model file.
-    """
-    print(f"Training model from dataset: {dataset_path}")
-    
-    os.makedirs(output_dir, exist_ok=True)
-    base = os.path.splitext(os.path.basename(dataset_path))[0]
-    model_file = os.path.join(output_dir, f'{base}_model.bin')
-    
-    # Load and analyze dataset
-    training_data = []
-    episode_count = 0
-    
-    try:
-        if os.path.exists(dataset_path):
-            with open(dataset_path, 'r') as f:
-                for line in f:
-                    try:
-                        data = json.loads(line.strip())
-                        training_data.append(data)
-                        if 'episode_index' in data:
-                            episode_count = max(episode_count, data['episode_index'] + 1)
-                    except json.JSONDecodeError:
-                        continue
-        
-        if not training_data:
-            raise ValueError(f"No valid training data found in {dataset_path}")
-        
-        print(f"Loaded {len(training_data)} data points from {episode_count} episodes")
-        
-        # Simulate training process
-        training_steps = [
-            "Preprocessing dataset...",
-            "Initializing neural network...",
-            "Training behavior cloning model...",
-            "Validating model performance...",
-            "Optimizing model parameters...",
-            "Saving trained model..."
-        ]
-        
-        for step in training_steps:
-            print(f"  {step}")
-            time.sleep(0.5)  # Simulate processing time
-        
-        # Create model metadata
-        model_metadata = {
-            'model_type': 'behavior_cloning',
-            'dataset_path': dataset_path,
-            'training_samples': len(training_data),
-            'episodes': episode_count,
-            'input_dim': 6,  # Joint positions
-            'output_dim': 6,  # Joint actions
-            'training_timestamp': datetime.datetime.now().isoformat(),
-            'model_architecture': 'feedforward_neural_network',
-            'layers': [6, 128, 128, 6],
-            'activation': 'relu',
-            'loss_function': 'mse',
-            'optimizer': 'adam',
-            'learning_rate': 0.001,
-            'batch_size': 32,
-            'epochs': 100,
-            'final_loss': 0.0234,  # Simulated
-            'validation_accuracy': 0.92  # Simulated
-        }
-        
-        # Save model file with metadata
-        with open(model_file, 'w', encoding='utf-8') as f:
-            f.write("# Trained Robot Control Model\n")
-            f.write(json.dumps(model_metadata, indent=2))
-            f.write("\n\n# Model weights would be stored here in binary format\n")
-            f.write("# This is a placeholder - real implementation would use PyTorch/TensorFlow\n")
-        
-        print(f"Model training completed! Saved to: {model_file}")
-        return model_file
-        
-    except Exception as e:
-        print(f"Training failed: {e}")
-        # Create a minimal model file even if training fails
-        with open(model_file, 'w', encoding='utf-8') as f:
-            f.write(f'Model training failed: {e}\n')
-            f.write(f'Dataset: {dataset_path}\n')
-            f.write(f'Timestamp: {datetime.datetime.now().isoformat()}\n')
-        return model_file
-
-
-def run_ai_control(model_path: str) -> bool:
-    """Start AI-based robot control using a trained model.
-    
-    Loads the specified model and simulates running inference for robot control.
-    Based on phosphobot control patterns.
-    
-    Args:
-        model_path: Path to the trained model file.
-    Returns:
-        True if the control loop started successfully, False otherwise.
-    """
-    print(f"Starting AI control with model: {model_path}")
-    
-    try:
-        # Validate model file exists
-        if not os.path.exists(model_path):
-            print(f"Error: Model file not found: {model_path}")
-            return False
-        
-        # Load model metadata
-        model_info = {}
-        try:
-            with open(model_path, 'r') as f:
-                content = f.read()
-                # Try to extract JSON metadata
-                if '{' in content:
-                    json_start = content.find('{')
-                    json_end = content.rfind('}') + 1
-                    json_content = content[json_start:json_end]
-                    model_info = json.loads(json_content)
-        except Exception as e:
-            print(f"Warning: Could not load model metadata: {e}")
-        
-        print("Model loaded successfully!")
-        if model_info:
-            print(f"  Model type: {model_info.get('model_type', 'unknown')}")
-            print(f"  Training samples: {model_info.get('training_samples', 'unknown')}")
-            print(f"  Input/Output dims: {model_info.get('input_dim', '?')}/{model_info.get('output_dim', '?')}")
-        
-        # Simulate AI control loop
-        print("Starting AI control loop...")
-        control_steps = [
-            "Initializing model inference...",
-            "Connecting to robot hardware...",
-            "Reading initial robot state...",
-            "Starting control loop...",
-            "AI control active - robot is now autonomous"
-        ]
-        
-        for step in control_steps:
-            print(f"  {step}")
-            time.sleep(0.3)
-        
-        # In a real implementation, this would start a background thread
-        # that continuously:
-        # 1. Read robot sensor data
-        # 2. Run model inference
-        # 3. Send control commands to robot
-        # 4. Monitor safety conditions
-        
-        print("AI control started successfully!")
-        print("Note: This is a simulation - no real robot commands are sent")
-        return True
-        
-    except Exception as e:
-        print(f"Failed to start AI control: {e}")
-        return False
 
 
 def get_robot_status() -> Dict[str, Any]:
@@ -888,99 +719,49 @@ motion_replayer = MotionReplayer()
 
 
 class DatasetRecorder:
-    """Manages the recording of comprehensive datasets for AI training."""
-    def __init__(self):
+    """Records a dataset for the web interface and registers it in the database."""
+
+    sample_rate = 10.0
+
+    def __init__(self, dataset_dir: str) -> None:
+        self.dataset_dir = dataset_dir
         self.is_recording = False
         self.dataset = None
-        self.recording_thread = None
-        self.data_points = []
+        self.frames = 0
+        self._thread: Optional[threading.Thread] = None
 
-    def start_recording(self, name, description, sources):
+    def start_recording(self, name: str, description: str, sources: List[str]) -> Tuple[bool, Any]:
         from .models import Dataset
+
         if self.is_recording:
             return False, "A recording is already in progress."
-
+        os.makedirs(self.dataset_dir, exist_ok=True)
+        stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        slug = ''.join(c if c.isalnum() else '_' for c in name)[:60]
+        path = os.path.join(self.dataset_dir, f'{slug}_{stamp}.jsonl')
+        self.dataset = Dataset.objects.create(name=name, description=description or '', path=path)
+        self.frames = 0
         self.is_recording = True
-        self.dataset = Dataset.objects.create(name=name, description=description)
-        self.data_points = []
-        
-        # In a real application, you would initialize camera streams and robot state listeners here
-        # based on the 'sources' parameter.
-        
-        self.recording_thread = threading.Thread(target=self._record_loop, args=(sources,))
-        self.recording_thread.start()
-        
-        print(f"Started dataset recording for '{name}'.")
+        self._thread = threading.Thread(target=self._record_loop, args=(path,), daemon=True)
+        self._thread.start()
         return True, self.dataset.id
 
-    def stop_recording(self):
-        if not self.is_recording:
+    def stop_recording(self) -> Tuple[bool, Any]:
+        if not self.is_recording or self.dataset is None:
             return False, "No recording is in progress."
-
         self.is_recording = False
-        if self.recording_thread:
-            self.recording_thread.join() # Wait for the loop to finish
+        if self._thread:
+            self._thread.join()
+        return True, self.dataset.id
 
-        if self.dataset:
-            # In a real system, data would be saved to a file (e.g., JSONL or a database)
-            # For this simulation, we'll just count the records.
-            self.dataset.record_count = len(self.data_points)
-            self.dataset.save()
-            print(f"Stopped dataset recording for '{self.dataset.name}'. Saved {self.dataset.record_count} records.")
-            return True, self.dataset.id
-        
-        return False, "No dataset was being recorded."
-
-    def _record_loop(self, sources):
-        """A background thread that simulates data recording."""
-        while self.is_recording:
-            # Simulate capturing data from the specified sources
-            data_point = {'timestamp': time.time()}
-            if 'robot_state' in sources:
-                # Simulate getting robot state
-                data_point['robot_state'] = {'joints': [random.random() for _ in range(6)]}
-            if 'camera_1' in sources:
-                # Simulate capturing a camera frame (path to an image)
-                data_point['camera_1_frame'] = f"/path/to/image_{int(time.time())}.jpg"
-            
-            self.data_points.append(data_point)
-            time.sleep(0.1) # 10 Hz recording rate
-
-dataset_recorder = DatasetRecorder()
+    def _record_loop(self, path: str) -> None:
+        with open(path, 'w', encoding='utf-8') as file:
+            while self.is_recording:
+                file.write(json.dumps(simulated_frame(0, self.frames, self.sample_rate)) + '\n')
+                self.frames += 1
+                time.sleep(1.0 / self.sample_rate)
 
 
-def _simulate_training(training_run_id):
-    """Simulates a model training process in the background."""
-    from .models import TrainingRun
-    try:
-        run = TrainingRun.objects.get(id=training_run_id)
-        run.status = 'RUNNING'
-        run.save()
-
-        # Simulate training for 60 seconds
-        for i in range(100):
-            time.sleep(0.6)
-            run.progress = i + 1
-            run.save()
-
-        run.status = 'COMPLETED'
-        run.progress = 100
-        run.save()
-        print(f"Training run {training_run_id} completed.")
-
-    except TrainingRun.DoesNotExist:
-        print(f"Training run {training_run_id} not found for simulation.")
-    except Exception as e:
-        print(f"Error in training simulation for run {training_run_id}: {e}")
-        try:
-            run = TrainingRun.objects.get(id=training_run_id)
-            run.status = 'FAILED'
-            run.save()
-        except TrainingRun.DoesNotExist:
-            pass # Nothing to do if it doesn't exist
-
-def start_background_training(training_run_id):
-    """Kicks off the training simulation in a background thread."""
-    thread = threading.Thread(target=_simulate_training, args=(training_run_id,))
-    thread.daemon = True
-    thread.start()
+dataset_recorder = DatasetRecorder(
+    os.path.join(os.path.dirname(os.path.dirname(__file__)), 'dataset')
+)

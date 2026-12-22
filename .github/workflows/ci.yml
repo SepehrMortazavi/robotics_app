@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv venv --python 3.12
+      - run: uv pip install -r requirements.txt --torch-backend cpu
+      - run: uv run --no-project python manage.py makemigrations --check --dry-run
+      - run: uv run --no-project python manage.py test

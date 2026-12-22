@@ -13,8 +13,10 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
+from django.db import connection
 from django.http import HttpRequest, HttpResponse, JsonResponse
-from django.shortcuts import render
+from django.shortcuts import redirect, render
+from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from .robot_utils import (
@@ -22,8 +24,6 @@ from .robot_utils import (
     DataRecorder,
     scan_robot,
     list_cameras,
-    train_model,
-    run_ai_control,
     teleop_controller,
     get_available_ports,
     motion_recorder,
@@ -40,6 +40,7 @@ except ImportError:
 
 from .simulation_utils import simulation_manager
 from .isaac_sim_utils import isaac_sim_manager
+from .training import TrainingError, predict, train
 from .models import Robot, Calibration, MotionPattern, Dataset, TrainingRun
 
 
@@ -79,7 +80,7 @@ def home(request: HttpRequest) -> HttpResponse:
     # Count REAL cameras
     try:
         cameras = list_cameras()
-        camera_count = len(cameras) if cameras else 0
+        camera_count = 0 if cameras == ['No cameras detected'] else len(cameras)
     except Exception:
         camera_count = 0
     
@@ -87,7 +88,7 @@ def home(request: HttpRequest) -> HttpResponse:
     training_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'training')
     ai_model_count = 0
     if os.path.exists(training_dir):
-        ai_model_count = len([f for f in os.listdir(training_dir) if f.endswith('.bin') or f.endswith('.pt')])
+        ai_model_count = len([f for f in os.listdir(training_dir) if f.endswith('.pt')])
     
     # Count REAL dataset files
     dataset_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'dataset')
@@ -410,69 +411,86 @@ def cameras(request: HttpRequest) -> HttpResponse:
     return render(request, 'control/cameras.html', {'cameras': cams})
 
 
+TRAINING_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'training')
+
+
+def run_training(training_run_id: int) -> None:
+    """Train the model of a training run and store the measured result."""
+    run = TrainingRun.objects.select_related('dataset').get(id=training_run_id)
+    run.status = 'RUNNING'
+    run.start_time = timezone.now()
+    run.save()
+    try:
+        result = train(run.dataset.path, TRAINING_DIR, run.hyperparameters['learning_rate'])
+    except TrainingError as error:
+        run.status = 'FAILED'
+        run.training_log = str(error)
+    except Exception as error:  # a crashed thread must not leave the run in the state RUNNING
+        run.status = 'FAILED'
+        run.training_log = f'unexpected error: {error!r}'
+    else:
+        run.status = 'COMPLETED'
+        run.model_path = result.model_path
+        run.training_log = (
+            f'Mean error on {result.validation_pairs} unseen frames: {result.validation_error:.4f}. '
+            f'Baseline without a model: {result.baseline_error:.4f}.'
+            + (' Trained with simulated movements.' if result.simulated_data else '')
+        )
+    run.end_time = timezone.now()
+    run.save()
+
+
+def _train_in_background(training_run_id: int) -> None:
+    try:
+        run_training(training_run_id)
+    finally:
+        connection.close()
+
+
 @require_http_methods(["GET", "POST"])
 def train_model_view(request: HttpRequest) -> HttpResponse:
-    """
-    Handles the AI model training page.
-    - On GET, it displays available datasets and past training runs.
-    - On POST, it starts a new training run.
-    """
+    """Show the datasets and training runs. A POST request starts a new run."""
+    context: Dict[str, Any] = {}
     if request.method == 'POST':
-        dataset_id = request.POST.get('dataset_id')
-        model_type = request.POST.get('model_type')
-        learning_rate = request.POST.get('learning_rate')
-
         try:
-            dataset = Dataset.objects.get(id=dataset_id)
-            
-            # Create a new training run entry
-            training_run = TrainingRun.objects.create(
-                dataset=dataset,
-                model_name=f"{dataset.name}_{model_type}",
-                hyperparameters={'learning_rate': learning_rate, 'model_type': model_type}
+            learning_rate = float(request.POST.get('learning_rate', '0.001'))
+            if not 0 < learning_rate <= 1:
+                raise ValueError
+            selected = Dataset.objects.get(id=request.POST.get('dataset_id'))
+        except (ValueError, Dataset.DoesNotExist):
+            context['error'] = 'Please select a dataset and a learning rate between 0 and 1.'
+        else:
+            run = TrainingRun.objects.create(
+                dataset=selected,
+                hyperparameters={'learning_rate': learning_rate, 'model_type': 'behavior_cloning'},
             )
-            
-            # In a real application, you would trigger the training process in the background
-            # For now, we'll just mark it as started.
-            # e.g., start_background_training(training_run.id)
-            
-        except Dataset.DoesNotExist:
-            # Handle error: dataset not found
-            pass
+            threading.Thread(target=_train_in_background, args=(run.id,), daemon=True).start()
+            return redirect('control:train')
 
-    datasets = Dataset.objects.all()
-    training_runs = TrainingRun.objects.all().order_by('-start_time')
-    
-    context = {
-        'datasets': datasets,
-        'training_runs': training_runs,
-    }
-    return render(request, 'control/train.html', context)
+    context['datasets'] = Dataset.objects.all()
+    context['training_runs'] = TrainingRun.objects.select_related('dataset').order_by('-id')
+    return render(request, 'control/train.html', context, status=400 if 'error' in context else 200)
 
 
 @require_http_methods(["GET", "POST"])
 def ai_control(request: HttpRequest) -> HttpResponse:
-    """Start AI‑based control using a trained model."""
-    training_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'training')
-    context: Dict[str, Any] = {}
+    """Dry run: calculate the next joint positions with a trained model, without moving a robot."""
+    models = []
+    if os.path.isdir(TRAINING_DIR):
+        models = sorted(name for name in os.listdir(TRAINING_DIR) if name.endswith('.pt'))
+    context: Dict[str, Any] = {'models': models}
     if request.method == 'POST':
-        model_name = request.POST.get('model')
-        if model_name:
-            model_path = os.path.join(training_dir, model_name)
-            success = run_ai_control(model_path)
-            if success:
-                context['message'] = f'AI control started with model: {model_name}'
-            else:
-                context['message'] = f'Failed to start AI control with model: {model_name}'
+        name = request.POST.get('model')
+        # Only names from the list are accepted, so the request cannot point to another file.
+        if name in models:
+            positions = predict(os.path.join(TRAINING_DIR, name), [0.0] * 6)
+            values = ', '.join(f'{value:.3f}' for value in positions)
+            context['message'] = (
+                f'Dry run of {name}. Predicted joint positions from the zero position: {values}. '
+                'Nothing was sent to a robot.'
+            )
         else:
             context['message'] = 'Please select a model.'
-    else:
-        # List available model files
-        try:
-            models = [f for f in os.listdir(training_dir) if f.endswith('.bin')]
-        except FileNotFoundError:
-            models = []
-        context['models'] = models
     return render(request, 'control/ai_control.html', context)
 
 
@@ -745,7 +763,6 @@ def visual_calibration(request: HttpRequest) -> HttpResponse:
         if action == 'complete_step':
             # Mark step as completed (could save to database/config)
             messages.success(request, f'✅ Step {step} completed! Moving to next step.')
-            from django.shortcuts import redirect
             return redirect(f"{request.path}?step={step + 1}")
         
         elif action == 'start_calibration':

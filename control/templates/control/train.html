@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Model Training - Robotics App</title>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <link rel="stylesheet" href="{% static 'control/vendor/fontawesome/css/all.min.css' %}">
     <link rel="stylesheet" href="{% static 'control/css/modern-ui.css' %}">
 </head>
 <body>
@@ -42,6 +42,7 @@
                             <h3 class="card-title">Start a New Training Run</h3>
                         </div>
                         <div class="card-body">
+                            {% if error %}<div class="alert alert-warning">{{ error }}</div>{% endif %}
                             {% if datasets %}
                                 <form method="post">
                                     {% csrf_token %}
@@ -56,8 +57,7 @@
                                     <div class="form-group mt-3">
                                         <label for="model-type" class="form-label">2. Choose Model Type</label>
                                         <select name="model_type" id="model-type" class="form-control">
-                                            <option value="behavioral_cloning">Behavioral Cloning</option>
-                                            <option value="diffusion_policy" disabled>Diffusion Policy (Soon)</option>
+                                            <option value="behavior_cloning">Behaviour cloning</option>
                                         </select>
                                     </div>
                                     <div class="form-group mt-3">
@@ -90,13 +90,11 @@
                                 {% for run in training_runs %}
                                     <li class="list-group-item">
                                         <div class="d-flex justify-content-between">
-                                            <h5 class="mb-1">{{ run.model_name }}</h5>
+                                            <h5 class="mb-1">{{ run.dataset.name }}</h5>
                                             <span class="badge badge-{{ run.get_status_display|lower }}">{{ run.status }}</span>
                                         </div>
-                                        <p class="mb-1 text-muted">Dataset: {{ run.dataset.name }} | Started: {{ run.start_time|date:"Y-m-d H:i" }}</p>
-                                        <div class="progress mt-2" style="height: 5px;">
-                                            <div class="progress-bar" role="progressbar" style="width: {{ run.progress }}%;" aria-valuenow="{{ run.progress }}" aria-valuemin="0" aria-valuemax="100"></div>
-                                        </div>
+                                        <p class="mb-1 text-muted">Learning rate {{ run.hyperparameters.learning_rate }}. Started {{ run.start_time|date:"d.m.Y H:i" }}</p>
+                                        <p class="mb-0">{{ run.training_log }}</p>
                                     </li>
                                 {% empty %}
                                     <li class="list-group-item text-center text-muted">No training runs yet.</li>

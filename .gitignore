@@ -225,3 +225,7 @@ Lerobot/CAMERAS.MD
 docs/class_diagram.md
 docs/LEROBOT_INTEGRATION.md
 docs/README.md
+
+# Recordings and models are created at runtime
+dataset/
+training/

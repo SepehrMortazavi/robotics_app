@@ -15,15 +15,19 @@ from pathlib import Path
 BASE_DIR: Path = Path(__file__).resolve().parent.parent
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY: str = 'change-me-in-production'
+SECRET_KEY: str = os.environ.get('DJANGO_SECRET_KEY', 'only-for-local-development')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG: bool = True
+DEBUG: bool = os.environ.get('DJANGO_DEBUG', 'true').lower() == 'true'
+if not DEBUG and 'DJANGO_SECRET_KEY' not in os.environ:
+    raise RuntimeError('Set DJANGO_SECRET_KEY when debug mode is off.')
 
 # When deploying to production, set the host/domain names that this site
 # can serve. For example: ['example.com'] or ['.example.com'] for
 # subdomain matches.
-ALLOWED_HOSTS: list[str] = []
+ALLOWED_HOSTS: list[str] = [
+    host for host in os.environ.get('DJANGO_ALLOWED_HOSTS', '').split(',') if host
+]
 
 # Application definition
 INSTALLED_APPS: list[str] = [

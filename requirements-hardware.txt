@@ -1,0 +1,4 @@
+# Additional packages for real SO-101 arms and Intel RealSense cameras
+-r requirements.txt
+lerobot
+pyrealsense2>=2.55
